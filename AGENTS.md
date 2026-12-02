@@ -35,7 +35,13 @@ making structural changes to the project, so future sessions can rely on it.
   Output files live under scenarios/<job_id>/; the API returns metadata only.
 - `pixi.toml` / `pixi.lock` / `.pixi/` — Pixi-managed Python environment
   (Python 3.14). Use `pixi install` to set up, `pixi run fimbox` to execute.
-  Don't hand-edit `pixi.lock`.
+  Don't hand-edit `pixi.lock`. The standalone `notebooks` environment (no
+  default feature, so the API/worker stack stays out) holds the geospatial and
+  web-data packages for `notebooks/dam-break`; use `pixi install -e notebooks`
+  and `pixi run -e notebooks jupyter lab`. Its conda ranges for `httpx`, `attrs`,
+  `python-dateutil`, `click`, `typing-extensions` and `keyring` mirror
+  `pyproject.toml`; keep them in sync, or the editable `fimbox` install fails to
+  solve.
 - `fimbox_map.qgz` — Binary QGIS project file; not something to open/edit as
   text.
 

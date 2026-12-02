@@ -52,6 +52,13 @@ Container regression tests exercise cache reuse across fresh processes.
 The Pixi host environment uses conda-forge Rasterio/PyArrow together to avoid
 duplicate Arrow filesystem registration from Homebrew GDAL and PyArrow wheels.
 IPython/ipyleaflet are included for host notebook and map regression tests.
+A separate standalone `notebooks` Pixi environment (`pixi install -e notebooks`,
+`pixi run -e notebooks jupyter lab`) serves `notebooks/dam-break`: JupyterLab,
+geopandas, rasterio, matplotlib, contextily, pynhd, pygeohydro, dataretrieval,
+and hsclient, plus an editable `fimbox`. It excludes the default feature, so
+FastAPI/Celery and their `httpx==0.28.1` pin are absent. `pygeohydro` is
+pinned `>=0.19` because the solver otherwise picks 0.14, which does not import
+with current `async-retriever`.
 
 - **`readme.md`** — Concise local quickstart and links to the focused guides.
 - **`docker/api/README.md`** — Compose API/worker, authentication, output, and

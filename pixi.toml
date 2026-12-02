@@ -31,3 +31,32 @@ rio-tiler = "==7.9.2"
 zstandard = "==0.25.0"
 ipython = ">=9,<10"
 ipyleaflet = ">=0.20,<0.21"
+
+# Notebook environment. Standalone (no default feature) so the API/worker stack
+# stays out of it; the Oroville dam-break notebook (notebooks/dam-break) uses it.
+[feature.notebooks.dependencies]
+python = "==3.14"
+jupyterlab = "*"
+ipykernel = "*"
+geopandas = "*"
+rasterio = ">=1.4,<2"
+matplotlib-base = "*"
+contextily = "*"
+pynhd = "*"
+pygeohydro = ">=0.19"
+dataretrieval = "*"
+# Ranges mirror pyproject.toml's dependencies so the conda solve cannot pick
+# versions that the editable fimbox install rejects.
+httpx = ">=0.28.1,<0.29"
+attrs = ">=25.3,<26"
+python-dateutil = ">=2.8,<3"
+click = ">=8.1,<9"
+typing-extensions = ">=4.12,<5"
+keyring = ">=25.6,<26"
+
+[feature.notebooks.pypi-dependencies]
+fimbox = { path = ".", editable = true }
+hsclient = "*"
+
+[environments]
+notebooks = { features = ["notebooks"], no-default-feature = true }

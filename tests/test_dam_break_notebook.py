@@ -1,6 +1,7 @@
 import builtins
 import io
 import json
+import math
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 NOTEBOOK = Path(__file__).resolve().parents[1] / "notebooks" / "dam-break" / "oroville_dam_break.ipynb"
 NEEDS_NOTEBOOK_ENV = unittest.skipUnless(
-    all(find_spec(name) for name in ("geopandas", "contextily", "matplotlib", "pynhd", "pygeohydro", "shapely")),
+    all(find_spec(name) for name in ("geopandas", "contextily", "dataretrieval", "matplotlib", "pynhd", "pygeohydro", "shapely")),
     "run with: pixi run -e notebooks python -m unittest tests.test_dam_break_notebook",
 )
 
@@ -155,6 +156,11 @@ class DamBreakNotebookTests(unittest.TestCase):
         self.assertIn("pixi run -e notebooks jupyter lab", self.sources["setup"])
         for source in self.sources.values():
             self.assertNotIn("%pip", source)
+
+    def test_the_flow_section_states_what_the_single_flow_ignores(self):
+        text = next("".join(cell["source"]) for cell in self.notebook["cells"] if cell["id"] == "flow-md").lower()
+        for phrase in ("attenuation", "tributary", "real breach", "peak_flow_cms", "11407000"):
+            self.assertIn(phrase, text)
 
 
 @NEEDS_NOTEBOOK_ENV
@@ -446,6 +452,163 @@ class DamBreakHelperTests(unittest.TestCase):
         self.assertEqual(shown.call_count, 2)
         dropped_frame = shown.call_args_list[1].args[0]
         self.assertEqual(list(dropped_frame["reason"]), ["reach has no rating curve in the streaming dataset"])
+
+
+class FakeWaterData:
+    """Stands in for dataretrieval.waterdata, whose functions return (table, metadata)."""
+
+    def __init__(self, peak=(112000.0, "2017-02-13", ["REGULATED"]), daily=((104000.0, "2017-02-13"), (105000.0, "2017-02-14"), (93500.0, "2017-02-16")),
+                 units="ft^3/s", error=None):
+        self.peak, self.daily, self.units, self.error = peak, daily, units, error
+        self.calls = []
+
+    def get_peaks(self, **kwargs):
+        import pandas as pd
+
+        self.calls.append(("get_peaks", kwargs))
+        if self.error:
+            raise self.error
+        rows = [] if self.peak is None else [self.peak]
+        return pd.DataFrame({
+            "value": [value for value, _, _ in rows], "time": [pd.Timestamp(day) for _, day, _ in rows],
+            "qualifier": [qualifier for _, _, qualifier in rows], "unit_of_measure": [self.units] * len(rows)}), None
+
+    def get_daily(self, **kwargs):
+        import pandas as pd
+
+        self.calls.append(("get_daily", kwargs))
+        if self.error:
+            raise self.error
+        return pd.DataFrame({
+            "value": [value for value, _ in self.daily], "time": [pd.Timestamp(day) for _, day in self.daily],
+            "qualifier": [None] * len(self.daily), "unit_of_measure": [self.units] * len(self.daily)}), None
+
+
+@NEEDS_NOTEBOOK_ENV
+class PeakFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        notebook = json.loads(NOTEBOOK.read_text())
+        cls.sources = {
+            cell["id"]: "".join(cell["source"])
+            for cell in notebook["cells"] if cell["cell_type"] == "code"
+        }
+
+    def namespace(self, waterdata=None, **overrides):
+        namespace = {}
+        exec(self.sources["setup"], namespace)
+        override = overrides.get("PEAK_FLOW_CMS")
+        literal = f"float({str(override)!r})" if isinstance(override, float) and not math.isfinite(override) else repr(override)
+        exec(self.sources["flow-config"].replace("PEAK_FLOW_CMS = None", f"PEAK_FLOW_CMS = {literal}"), namespace)
+        exec(self.sources["flow-helpers"], namespace)
+        if waterdata is not None:
+            namespace["waterdata"] = waterdata
+        return namespace
+
+    def test_the_default_gauge_and_period_are_the_february_2017_event(self):
+        namespace = self.namespace()
+        self.assertEqual(namespace["GAUGE_ID"], "USGS-11407000")
+        self.assertEqual((namespace["EVENT_START"], namespace["EVENT_END"]), ("2017-02-01", "2017-02-28"))
+        self.assertIsNone(namespace["PEAK_FLOW_CMS"])
+
+    def test_invalid_flow_overrides_are_rejected(self):
+        for bad in (0, -5, float("nan"), float("inf"), "3000", [3000]):
+            with self.subTest(value=bad):
+                with self.assertRaisesRegex(ValueError, "PEAK_FLOW_CMS"):
+                    self.namespace(PEAK_FLOW_CMS=bad)
+
+    def test_valid_flow_overrides_are_accepted(self):
+        for good in (3000, 2970.5):
+            self.assertEqual(self.namespace(PEAK_FLOW_CMS=good)["PEAK_FLOW_CMS"], good)
+
+    def test_largest_value_ignores_missing_days_and_reports_nothing_for_no_data(self):
+        import pandas as pd
+
+        largest = self.namespace()["__largest_value"]
+        frame = pd.DataFrame({"value": [10.0, float("nan"), 30.0, 20.0], "unit_of_measure": ["ft^3/s"] * 4})
+        self.assertEqual(largest(frame)["value"], 30.0)
+        self.assertIsNone(largest(frame.iloc[0:0]))
+        self.assertIsNone(largest(frame.assign(value=float("nan"))))
+
+    def test_largest_value_refuses_other_units(self):
+        import pandas as pd
+
+        frame = pd.DataFrame({"value": [10.0], "unit_of_measure": ["m^3/s"]})
+        with self.assertRaisesRegex(RuntimeError, r"ft\^3/s but USGS returned \['m\^3/s'\]"):
+            self.namespace()["__largest_value"](frame)
+
+    def test_gauge_flows_ask_for_discharge_in_the_period_without_geometry(self):
+        fake = FakeWaterData()
+        peak, mean = self.namespace(fake)["__gauge_flows"]("USGS-11407000", "2017-02-01", "2017-02-28")
+        calls = dict(fake.calls)
+        self.assertEqual(calls["get_peaks"], {"monitoring_location_id": "USGS-11407000", "parameter_code": "00060",
+                                              "time": "2017-02-01/2017-02-28", "skip_geometry": True})
+        self.assertEqual(calls["get_daily"], {"monitoring_location_id": "USGS-11407000", "parameter_code": "00060",
+                                              "statistic_id": "00003", "time": "2017-02-01/2017-02-28", "skip_geometry": True})
+        self.assertEqual(peak, {"cfs": 112000.0, "date": "2017-02-13", "qualifiers": ["REGULATED"]})
+        self.assertEqual(mean, {"cfs": 105000.0, "date": "2017-02-14"})
+
+    def test_a_peak_without_qualifiers_has_an_empty_list(self):
+        peak, _ = self.namespace(FakeWaterData(peak=(50000.0, "2017-02-10", None)))["__gauge_flows"]("USGS-1", "2017-02-01", "2017-02-28")
+        self.assertEqual(peak["qualifiers"], [])
+
+    def test_a_gauge_with_no_peak_still_reports_its_daily_mean(self):
+        peak, mean = self.namespace(FakeWaterData(peak=None))["__gauge_flows"]("USGS-1", "2017-02-01", "2017-02-28")
+        self.assertIsNone(peak)
+        self.assertEqual(mean["cfs"], 105000.0)
+
+    def test_the_annual_peak_is_converted_to_cubic_metres_per_second(self):
+        flow = self.namespace(FakeWaterData())["__select_peak_flow"](None, "USGS-11407000", "2017-02-01", "2017-02-28")
+        self.assertEqual(flow["cfs"], 112000.0)
+        self.assertAlmostEqual(flow["cms"], 3171.49, places=2)
+        self.assertEqual(flow["source"], "the USGS annual peak record for USGS-11407000 on 2017-02-13 (regulated)")
+        self.assertEqual(flow["notes"], ["Highest daily mean: 105,000 cfs on 2017-02-14."])
+
+    def test_the_highest_daily_mean_is_used_when_there_is_no_annual_peak(self):
+        flow = self.namespace(FakeWaterData(peak=None))["__select_peak_flow"](None, "USGS-1", "2017-02-01", "2017-02-28")
+        self.assertAlmostEqual(flow["cms"], 105000.0 * 0.028316846592)
+        self.assertEqual(flow["source"], "the highest daily mean at USGS-1, on 2017-02-14")
+        self.assertIn("USGS has no annual peak for the period, so the highest daily mean is used.", flow["notes"])
+
+    def test_no_record_at_all_is_an_error_that_names_the_override(self):
+        fake = FakeWaterData(peak=None, daily=())
+        with self.assertRaisesRegex(RuntimeError, "no discharge for USGS-1 from 2017-02-01 to 2017-02-28. Set PEAK_FLOW_CMS"):
+            self.namespace(fake)["__select_peak_flow"](None, "USGS-1", "2017-02-01", "2017-02-28")
+
+    def test_the_override_replaces_the_gauge_and_the_gauge_is_not_read(self):
+        fake = FakeWaterData()
+        flow = self.namespace(fake)["__select_peak_flow"](5000, "USGS-11407000", "2017-02-01", "2017-02-28")
+        self.assertEqual(fake.calls, [])
+        self.assertEqual(flow["cms"], 5000.0)
+        self.assertAlmostEqual(flow["cfs"], 5000 / 0.028316846592)
+        self.assertEqual(flow["source"], "the PEAK_FLOW_CMS setting")
+
+    def test_gauge_request_failures_are_not_hidden(self):
+        fake = FakeWaterData(error=ConnectionError("USGS is down"))
+        with self.assertRaisesRegex(ConnectionError, "USGS is down"):
+            self.namespace(fake)["__select_peak_flow"](None, "USGS-11407000", "2017-02-01", "2017-02-28")
+
+    def run_flow_cell(self, waterdata, **overrides):
+        namespace = self.namespace(waterdata, **overrides)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            exec(self.sources["flow"], namespace)
+        return namespace, output.getvalue()
+
+    def test_the_flow_cell_prints_the_peak_in_both_units_with_its_source(self):
+        namespace, output = self.run_flow_cell(FakeWaterData())
+        self.assertIn("Dam-break peak flow: 3,171 cms (112,000 cfs)", output)
+        self.assertIn("Source: the USGS annual peak record for USGS-11407000 on 2017-02-13 (regulated).", output)
+        self.assertIn("Highest daily mean: 105,000 cfs on 2017-02-14.", output)
+        self.assertAlmostEqual(namespace["peak_flow_cms"], 3171.49, places=2)
+
+    def test_setting_peak_flow_cms_replaces_the_default_in_the_flow_cell(self):
+        fake = FakeWaterData()
+        namespace, output = self.run_flow_cell(fake, PEAK_FLOW_CMS=4000)
+        self.assertEqual(namespace["peak_flow_cms"], 4000.0)
+        self.assertIn("Dam-break peak flow: 4,000 cms (141,259 cfs)", output)
+        self.assertIn("Source: the PEAK_FLOW_CMS setting.", output)
+        self.assertEqual(fake.calls, [])
 
 
 if __name__ == "__main__":

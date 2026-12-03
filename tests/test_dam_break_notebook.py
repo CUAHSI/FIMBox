@@ -9,6 +9,8 @@ from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
+
 NOTEBOOK = Path(__file__).resolve().parents[1] / "notebooks" / "dam-break" / "oroville_dam_break.ipynb"
 NEEDS_NOTEBOOK_ENV = unittest.skipUnless(
     all(find_spec(name) for name in ("geopandas", "contextily", "dataretrieval", "matplotlib", "pynhd", "pygeohydro", "shapely")),
@@ -609,6 +611,250 @@ class PeakFlowTests(unittest.TestCase):
         self.assertIn("Dam-break peak flow: 4,000 cms (141,259 cfs)", output)
         self.assertIn("Source: the PEAK_FLOW_CMS setting.", output)
         self.assertEqual(fake.calls, [])
+
+
+JOB_ID = "4ec24445-d50f-434b-bce6-c1364762bfac"
+WORKSPACE_LOCATION = "s3://resource/rid/data/contents/study"
+
+
+class FakeFimboxApi:
+    """Stands in for the FIMBox cloud API behind an httpx MockTransport."""
+
+    def __init__(self, states=("queued", "success"), manifests=None):
+        self.states = iter(states)
+        self.manifests = manifests if manifests is not None else [
+            {"ScenarioID": "oroville-spillway-failure-observed-peak", "key": "rid/data/contents/study/jobs/j/outputs/oroville/manifest.json",
+             "tile_count": 12, "bounds": [-121.6, 38.9, -121.4, 39.5], "resolution": 10.0, "tile_size": 256}]
+        self.requests = []
+
+    def submissions(self):
+        return [request for request in self.requests if request.url.path == "/jobs/hand-fim"]
+
+    def respond(self, request):
+        self.requests.append(request)
+        path = request.url.path
+        if path == "/auth/config":
+            return httpx.Response(200, json={"authentication_enabled": True, "require_hydroshare_output": True, "workspace_required": True})
+        if path == "/auth/session":
+            return httpx.Response(200, json={"user_id": "test", "expires_at": 9999999999})
+        if path == "/workspaces/open":
+            return httpx.Response(200, json={
+                "workspace_id": "91ebf4cc-f901-4445-a59e-f45dac551f36", "name": "Study", "bucket": "resource",
+                "prefix": "rid/data/contents/study", "created_by": "alice", "created_at": "2026-01-01T00:00:00Z"})
+        if path == "/jobs/hand-fim":
+            return httpx.Response(202, json={"job_id": JOB_ID, "status": "queued", "status_url": f"/jobs/{JOB_ID}"})
+        if path == f"/jobs/{JOB_ID}/logs":
+            return httpx.Response(200, json={"job_id": JOB_ID, "status": next(self.states), "logs": "", "next_offset": 0})
+        if path == f"/jobs/{JOB_ID}":
+            return httpx.Response(200, json={"job_id": JOB_ID, "status": "success", "result": {
+                "output_bucket": "resource", "output_prefix": "rid/data/contents/study/jobs/j/outputs", "outputs": [],
+                "execution_mode": "streaming-2026",
+                "files": [{"path": f"{JOB_ID}-scenarios.json", "size_bytes": 321}],
+                "scenario_manifests": self.manifests}})
+        return httpx.Response(404, json={"detail": "unexpected"})
+
+
+@NEEDS_NOTEBOOK_ENV
+class CloudJobTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        notebook = json.loads(NOTEBOOK.read_text())
+        cls.sources = {
+            cell["id"]: "".join(cell["source"])
+            for cell in notebook["cells"] if cell["cell_type"] == "code"
+        }
+
+    def reaches(self):
+        import pandas as pd
+
+        return pd.DataFrame({
+            "feature_id": ["7968063", "7968113", "7000001"], "huc8": ["18020159", "18020159", "18020160"],
+            "length_km": [0.1, 4.1, 2.0], "cumulative_km": [0.1, 4.2, 6.2]})
+
+    def namespace(self, config_changes=(), **extra):
+        namespace = {}
+        config = self.sources["cloud-config"]
+        for old, new in config_changes:
+            self.assertIn(old, config)
+            config = config.replace(old, new)
+        with patch.dict("os.environ", {"FIMBOX_API_URL": "https://api.example.org/"}):
+            exec(self.sources["setup"], namespace)
+            exec(self.sources["cloud-setup"], namespace)
+            exec(config, namespace)
+        namespace.update(extra)
+        return namespace
+
+    def test_the_cloud_cells_import_without_the_sdk_only_with_a_helpful_error(self):
+        real_import = builtins.__import__
+
+        def block_sdk(name, *args, **kwargs):
+            if name == "fimbox_sdk":
+                raise ImportError("blocked")
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", block_sdk):
+            with self.assertRaisesRegex(RuntimeError, "pixi run sdk-generate"):
+                exec(self.sources["cloud-setup"], {})
+
+    def test_config_defaults_to_the_latest_streaming_mode_and_one_process(self):
+        namespace = self.namespace()
+        self.assertEqual(namespace["EXECUTION_MODE"].value, "streaming-2026")
+        self.assertEqual(namespace["MAX_PROCS"], 1)
+        self.assertEqual(namespace["API_URL"], "https://api.example.org")
+        self.assertEqual(namespace["RESUME_JOB_ID"], "")
+        self.assertTrue(namespace["WORKSPACE_LOCATION"].startswith("s3://"))
+
+    def test_streaming_2024_is_also_accepted(self):
+        namespace = self.namespace([("EXECUTION_MODE = HandFimJobRequestExecutionMode.STREAMING_2026",
+                                     "EXECUTION_MODE = HandFimJobRequestExecutionMode.STREAMING_2024")])
+        self.assertEqual(namespace["EXECUTION_MODE"].value, "streaming-2024")
+
+    def test_non_streaming_modes_are_rejected_because_the_reaches_were_filtered_for_streaming(self):
+        for mode in ("FIMSERV_2024", "FIMSERV_2026"):
+            with self.subTest(mode=mode):
+                with self.assertRaisesRegex(ValueError, "streaming"):
+                    self.namespace([("EXECUTION_MODE = HandFimJobRequestExecutionMode.STREAMING_2026",
+                                     f"EXECUTION_MODE = HandFimJobRequestExecutionMode.{mode}")])
+
+    def test_streaming_jobs_allow_only_one_process(self):
+        with self.assertRaisesRegex(ValueError, "MAX_PROCS = 1"):
+            self.namespace([("MAX_PROCS = 1\nRESUME_JOB_ID", "MAX_PROCS = 4\nRESUME_JOB_ID")])
+
+    def test_the_workspace_must_be_an_s3_location(self):
+        with self.assertRaisesRegex(ValueError, "S3 workspace location"):
+            self.namespace([("f's3://resource/", "f'https://resource/")])
+
+    def test_one_scenario_applies_the_peak_flow_to_every_mappable_reach(self):
+        namespace = self.namespace(hand_fim_reaches=self.reaches(), peak_flow_cms=3171.4868)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            exec(self.sources["scenario"], namespace)
+        scenarios = namespace["scenarios"]
+        self.assertEqual(len(scenarios), 1)
+        self.assertEqual(scenarios[0].scenario_id, "oroville-spillway-failure-observed-peak")
+        self.assertEqual(
+            [(reach.huc, reach.reach_id, reach.streamflow) for reach in scenarios[0].reaches],
+            [("18020159", "7968063", 3171.4868), ("18020159", "7968113", 3171.4868), ("18020160", "7000001", 3171.4868)])
+        self.assertIn("3 reaches in 2 HUC-8 watershed(s), each at 3,171 cms", output.getvalue())
+
+    def test_the_scenario_payload_is_valid_for_the_server_schema(self):
+        from schemas.hand_fim_schema import Scenario as ServerScenario
+
+        namespace = self.namespace(hand_fim_reaches=self.reaches(), peak_flow_cms=3171.4868)
+        with redirect_stdout(io.StringIO()):
+            exec(self.sources["scenario"], namespace)
+        ServerScenario.model_validate(namespace["scenarios"][0].to_dict())
+
+    def test_the_scenario_helper_sends_only_the_reaches_it_is_given_and_leaves_room_for_more_scenarios(self):
+        namespace = self.namespace(hand_fim_reaches=self.reaches().iloc[:1], peak_flow_cms=10)
+        with redirect_stdout(io.StringIO()):
+            exec(self.sources["scenario"], namespace)
+        self.assertEqual([reach.reach_id for reach in namespace["scenarios"][0].reaches], ["7968063"])
+        self.assertIsInstance(namespace["scenarios"], list)
+
+    def run_job(self, api, resume_job_id="", cells=("authentication", "connect", "submission", "monitoring"), **extra):
+        """Runs the cloud cells against the fake API; returns the namespace and what was printed."""
+        from fimbox_sdk import AuthenticatedClient, Client
+
+        namespace = self.namespace(hand_fim_reaches=self.reaches(), peak_flow_cms=3171.4868)
+        namespace.update({"RESUME_JOB_ID": resume_job_id, "POLL_SECONDS": 0, "WAIT_SECONDS": 60,
+                          "WORKSPACE_LOCATION": WORKSPACE_LOCATION, **extra})
+        namespace["begin_login"] = MagicMock()
+        transport = httpx.MockTransport(api.respond)
+        public_http = httpx.Client(transport=transport, base_url=namespace["API_URL"])
+        self.addCleanup(public_http.close)
+        output = io.StringIO()
+        with httpx.Client(transport=transport, base_url=namespace["API_URL"], headers={"Authorization": "Bearer notebook-test-token"}) as authenticated_http, \
+                patch.object(Client, "get_httpx_client", return_value=public_http), \
+                patch.object(AuthenticatedClient, "get_httpx_client", autospec=True,
+                             side_effect=lambda client: authenticated_http.headers.update(client._headers) or authenticated_http), \
+                patch.dict("os.environ", {"FIMBOX_SESSION_TOKEN": "notebook-test-token"}), redirect_stdout(output):
+            exec(self.sources["scenario"], namespace)
+            for cell in cells:
+                exec(self.sources[cell], namespace)
+        return namespace, output.getvalue()
+
+    def test_submission_sends_one_streaming_2026_job_with_the_scenario(self):
+        api = FakeFimboxApi()
+        namespace, output = self.run_job(api, cells=("authentication", "connect", "submission"))
+        self.assertEqual(len(api.submissions()), 1)
+        request = api.submissions()[0]
+        self.assertEqual(request.headers["X-FIMBox-Workspace"], WORKSPACE_LOCATION)
+        body = json.loads(request.content)
+        self.assertEqual(body["execution_mode"], "streaming-2026")
+        self.assertEqual(body["max_procs"], 1)
+        for server_assigned in ("output_bucket", "output_prefix", "overwrite"):
+            self.assertNotIn(server_assigned, body)
+        self.assertEqual(len(body["scenarios"]), 1)
+        self.assertEqual(len(body["scenarios"][0]["Reaches"]), 3)
+        self.assertEqual({reach["Streamflow"] for reach in body["scenarios"][0]["Reaches"]}, {3171.4868})
+        self.assertEqual(namespace["job_id"], JOB_ID)
+        self.assertIn(f"Job {JOB_ID} submitted in streaming-2026 mode.", output)
+        begin = namespace["begin_login"]
+        begin.assert_not_called()  # the environment token bypasses the browser login
+
+    def test_monitoring_lists_each_scenarios_manifest_and_the_output_files(self):
+        namespace, output = self.run_job(FakeFimboxApi())
+        self.assertIn("success", output)
+        self.assertIn("oroville-spillway-failure-observed-peak: 12 tiles, resolution 10", output)
+        self.assertIn("manifest: s3://resource/rid/data/contents/study/jobs/j/outputs/oroville/manifest.json", output)
+        self.assertIn("bounds (west, south, east, north): -121.6000, 38.9000, -121.4000, 39.5000", output)
+        self.assertIn("file: scenarios.json (321 bytes)", output)
+        self.assertEqual([manifest.scenario_id for manifest in namespace["scenario_manifests"]], ["oroville-spillway-failure-observed-peak"])
+        self.assertEqual(namespace["output_bucket"], "resource")
+
+    def test_a_failed_job_raises_and_is_not_resubmitted(self):
+        api = FakeFimboxApi(states=("queued", "failure"))
+        with self.assertRaisesRegex(RuntimeError, "Job ended with failure; do not automatically resubmit"):
+            self.run_job(api)
+        self.assertEqual(len(api.submissions()), 1)
+
+    def test_a_revoked_job_raises_and_is_not_resubmitted(self):
+        api = FakeFimboxApi(states=("revoked",))
+        with self.assertRaisesRegex(RuntimeError, "Job ended with revoked"):
+            self.run_job(api)
+        self.assertEqual(len(api.submissions()), 1)
+
+    def test_running_out_of_time_tells_you_to_rerun_monitoring_not_submission(self):
+        api = FakeFimboxApi(states=iter(lambda: "running", None))
+        with self.assertRaisesRegex(TimeoutError, "rerun this monitoring cell, not submission"):
+            self.run_job(api, WAIT_SECONDS=0)
+        self.assertEqual(len(api.submissions()), 1)
+
+    def test_a_successful_job_without_a_manifest_is_an_error_that_says_not_to_resubmit(self):
+        api = FakeFimboxApi(manifests=[])
+        with self.assertRaisesRegex(RuntimeError, "published no scenario manifest.*Do not resubmit"):
+            self.run_job(api)
+
+    def test_resuming_a_job_never_submits_a_new_one(self):
+        api = FakeFimboxApi()
+        namespace, output = self.run_job(api, resume_job_id=JOB_ID)
+        self.assertEqual(api.submissions(), [])
+        self.assertEqual(namespace["job_id"], JOB_ID)
+        self.assertIn(f"Monitoring job {JOB_ID}.", output)
+        self.assertIn("manifest: s3://", output)
+
+    def test_the_session_token_is_never_printed_or_put_in_a_url(self):
+        api = FakeFimboxApi()
+        _, output = self.run_job(api)
+        self.assertNotIn("notebook-test-token", output)
+        self.assertTrue(all("notebook-test-token" not in str(request.url) for request in api.requests))
+
+    def test_a_non_uuid_resume_id_is_rejected_before_any_request(self):
+        api = FakeFimboxApi()
+        with self.assertRaises(ValueError):
+            self.run_job(api, resume_job_id="not-a-job", cells=("authentication", "connect", "submission"))
+        self.assertEqual(api.submissions(), [])
+
+    def test_the_markdown_warns_against_resubmitting_after_a_monitoring_failure(self):
+        notebook = json.loads(NOTEBOOK.read_text())
+        text = "".join("".join(cell["source"]) for cell in notebook["cells"] if cell["id"] in ("cloud-md", "submission-md", "monitoring-md")).lower()
+        for phrase in ("never rerun the submission cell", "resume_job_id", "streaming-2026", "cost"):
+            self.assertIn(phrase, text)
+
+    def test_credentials_widgets_and_the_session_token_are_not_saved_in_the_notebook(self):
+        self.assertNotIn("token_input", self.sources["authentication"])
+        self.assertNotIn("print(session_token", "".join(self.sources.values()))
 
 
 if __name__ == "__main__":

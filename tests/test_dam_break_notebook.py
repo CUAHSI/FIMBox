@@ -727,15 +727,33 @@ class CloudJobTests(unittest.TestCase):
         login.return_value.authorization_url = url
         login.return_value.wait.return_value = "browser-session-token"
         shown = []
-        with patch("IPython.display.display", side_effect=shown.append):
+        with patch("webbrowser.open", return_value=False) as opener:
             namespace, output = self.run_job(FakeFimboxApi(), cells=("authentication",), env_token="", login=login, display=shown.append)
-        self.assertIn(f"copy this address into your browser:\n{url}\n", output)
+        opener.assert_called_once_with(url)
+        self.assertIn(f"or copy this address into your browser:\n{url}\n", output)
         self.assertIn("use only the newest one", output)
         self.assertEqual(len(shown), 1)
         self.assertIn(f'href="{url}"', shown[0].data)
         self.assertEqual(namespace["session_token"], "browser-session-token")
         self.assertNotIn("browser-session-token", output)
         login.assert_called_once()
+
+    def test_the_login_page_is_opened_in_the_browser_when_possible(self):
+        url = "https://api.example.org/auth/device/verify?code=" + "a" * 43
+        login = MagicMock()
+        login.return_value.authorization_url = url
+        login.return_value.wait.return_value = "browser-session-token"
+        with patch("webbrowser.open", return_value=True) as opener:
+            _, output = self.run_job(FakeFimboxApi(), cells=("authentication",), env_token="", login=login, display=lambda *args: None)
+        opener.assert_called_once_with(url)
+        self.assertIn("Opened the login page in your browser.", output)
+        self.assertNotIn("or copy this address", output)
+        self.assertIn(f"\n{url}\n", output)
+
+    def test_an_environment_token_never_opens_a_browser(self):
+        with patch("webbrowser.open") as opener:
+            self.run_job(FakeFimboxApi(), cells=("authentication",))
+        opener.assert_not_called()
 
     def test_authentication_says_which_api_it_is_using(self):
         _, output = self.run_job(FakeFimboxApi(), cells=("authentication",))

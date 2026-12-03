@@ -704,6 +704,27 @@ class CloudJobTests(unittest.TestCase):
         self.assertEqual(namespace["RESUME_JOB_ID"], "")
         self.assertTrue(namespace["WORKSPACE_LOCATION"].startswith("s3://"))
 
+    def test_the_api_defaults_to_the_development_deployment_not_localhost(self):
+        namespace = {}
+        exec(self.sources["setup"], namespace)
+        exec(self.sources["cloud-setup"], namespace)
+        with patch.dict("os.environ", {}, clear=False) as environment:
+            environment.pop("FIMBOX_API_URL", None)
+            exec(self.sources["cloud-config"], namespace)
+        self.assertEqual(namespace["API_URL"], "https://fimbox-dev-api-307400264918.us-central1.run.app")
+        self.assertNotIn("localhost", self.sources["cloud-config"])
+
+    def test_an_unreachable_api_is_reported_with_the_url_to_check(self):
+        namespace = self.namespace()
+        operation = MagicMock()
+        operation.sync_detailed.side_effect = httpx.ConnectError("refused")
+        with self.assertRaisesRegex(RuntimeError, "API connection failed. Check that API_URL is reachable"):
+            namespace["call_api"](operation, client=MagicMock())
+
+    def test_authentication_says_which_api_it_is_using(self):
+        _, output = self.run_job(FakeFimboxApi(), cells=("authentication",))
+        self.assertIn("FIMBox API: https://api.example.org", output)
+
     def test_streaming_2024_is_also_accepted(self):
         namespace = self.namespace([("EXECUTION_MODE = HandFimJobRequestExecutionMode.STREAMING_2026",
                                      "EXECUTION_MODE = HandFimJobRequestExecutionMode.STREAMING_2024")])

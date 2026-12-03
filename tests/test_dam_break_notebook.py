@@ -26,9 +26,10 @@ WATERSHEDS = {
     "11111111": [[-121.512, 39.5], [-121.480, 39.5], [-121.480, 39.6], [-121.512, 39.6], [-121.512, 39.5]],
     "22222222": [[-121.540, 39.5], [-121.512, 39.5], [-121.512, 39.6], [-121.540, 39.6], [-121.540, 39.5]],
 }
-SERVER_ERROR_HUC8 = "33333333"  # the fake bucket answers this HUC-8 with HTTP 503
-# Reach 104 has no hydrotable rows, like the short reaches HAND-FIM cannot map.
-HYDROTABLES = {
+STREAMING_HUCS = ("11111111", "22222222", "33333333")  # HUC-8s the fake dataset's dataset-info.txt lists
+SERVER_ERROR_HUC8 = "33333333"  # listed, but the fake HydroShare answers it with HTTP 500
+# Reach 104 has no rating curve, like the reaches the streaming dataset leaves out.
+RATING_CURVES = {
     "11111111": ["101", "102", "102"],
     "22222222": ["103"],
 }
@@ -55,8 +56,24 @@ def watersheds(hucs):
     )
 
 
+class _Response:
+    """A minimal context-managed response, like the one urllib.request.urlopen returns."""
+
+    def __init__(self, body):
+        self.body = body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
 class Services:
-    """Stands in for pynhd (NLDI), pygeohydro (WBD) and the HAND-FIM bucket."""
+    """Stands in for pynhd (NLDI), pygeohydro (WBD) and the HydroShare streaming dataset."""
 
     def __init__(self, comids=(101, 102, 103, 104), hucs=("11111111", "22222222"), nldi_error=None):
         self.comids = comids
@@ -64,7 +81,7 @@ class Services:
         self.nldi_error = nldi_error
         self.nldi_calls = []
         self.wbd_calls = []
-        self.read_urls = []
+        self.read_urls = []  # (url, timeout) of every download
 
     def navigate_byloc(self, coords, navigation, source, distance=500, **kwargs):
         self.nldi_calls.append({"coords": coords, "navigation": navigation, "source": source, "distance": distance, **kwargs})
@@ -76,17 +93,27 @@ class Services:
         self.wbd_calls.append(geometry)
         return watersheds(self.hucs)
 
-    def read_csv(self, url, **kwargs):
+    def dataset_info(self, listed=STREAMING_HUCS, version="4.5.2.11"):
+        header = f"format=fimbox-hand-stream\nfim_version={version}\nhuc_count={len(listed)}\nhucs:\n"
+        return (header + "\n".join(listed) + "\n").encode()
+
+    def urlopen(self, url, timeout=None):
+        """Stands in for urllib.request.urlopen on the streaming dataset's two kinds of file."""
+        import io
         import pandas as pd
         from urllib.error import HTTPError
 
-        self.read_urls.append((url, kwargs))
-        huc8 = url.split("/")[-2]
-        if huc8 == SERVER_ERROR_HUC8:
-            raise HTTPError(url, 503, "Service Unavailable", {}, None)
-        if huc8 not in HYDROTABLES:
-            raise HTTPError(url, 404, "Not Found", {}, None)
-        return pd.DataFrame({"feature_id": HYDROTABLES[huc8]})
+        self.read_urls.append((url, timeout))
+        if url.endswith("/dataset-info.txt"):
+            body = self.dataset_info()
+        else:
+            huc8 = url.split("/")[-2]
+            if huc8 == SERVER_ERROR_HUC8:
+                raise HTTPError(url, 500, "Internal Server Error", {}, None)
+            buffer = io.BytesIO()
+            pd.DataFrame({"feature_id": RATING_CURVES[huc8], "hydroid": range(len(RATING_CURVES[huc8]))}).to_parquet(buffer)
+            body = buffer.getvalue()
+        return _Response(body)
 
     def patches(self):
         """Patches the library entry points the notebook's setup cell imports."""
@@ -101,7 +128,7 @@ class Services:
         wbd.return_value.bygeom.side_effect = lambda *args, **kwargs: self.bygeom(*args, **kwargs)
         stack.enter_context(patch("pynhd.NLDI", nldi))
         stack.enter_context(patch("pygeohydro.WBD", wbd))
-        stack.enter_context(patch("pandas.read_csv", lambda *args, **kwargs: self.read_csv(*args, **kwargs)))
+        stack.enter_context(patch("urllib.request.urlopen", lambda *args, **kwargs: self.urlopen(*args, **kwargs)))
         return stack
 
 
@@ -269,25 +296,72 @@ class DamBreakHelperTests(unittest.TestCase):
         self.assertFalse(reaches.index.duplicated().any())
         self.assertEqual(reaches.loc[1, "huc8"], "11111111")  # the first watershed wins
 
-    def test_hydrotable_ids_read_only_the_feature_id_column_from_the_versioned_url(self):
+    def test_dataset_info_gives_the_version_and_the_covered_huc8s(self):
         services = Services()
         namespace = self.namespace(services)
         with services.patches():
-            self.assertEqual(namespace["__hand_fim_feature_ids"]("11111111"), {"101", "102"})
-            self.assertEqual(namespace["__hand_fim_feature_ids"]("99999999"), set())
-        url, kwargs = services.read_urls[0]
-        self.assertTrue(url.endswith("/hand_fim_4_5_2_11/11111111/hydrotable.csv"))
-        self.assertEqual(kwargs, {"usecols": ["feature_id"], "dtype": str})
+            version, hucs = namespace["__streaming_dataset_info"]()
+        self.assertEqual(version, "4.5.2.11")
+        self.assertEqual(hucs, set(STREAMING_HUCS))
+        self.assertTrue(services.read_urls[0][0].endswith("/parquet/dataset-info.txt"))
+        self.assertEqual(services.read_urls[0][1], 90)
 
-    def test_hydrotable_server_errors_are_not_mistaken_for_missing_data(self):
+    def test_dataset_info_without_a_version_is_reported_as_unknown(self):
+        services = Services()
+        services.dataset_info = lambda *a, **k: b"format=x\nhucs:\n11111111\n"
+        namespace = self.namespace(services)
+        with services.patches():
+            version, hucs = namespace["__streaming_dataset_info"]()
+        self.assertEqual((version, hucs), ("unknown", {"11111111"}))
+
+    def test_rating_curve_ids_come_from_the_huc8s_reaches_parquet(self):
+        services = Services()
+        namespace = self.namespace(services)
+        with services.patches():
+            ids = namespace["__hand_fim_feature_ids"]("11111111", set(STREAMING_HUCS))
+        self.assertEqual(ids, {"101", "102"})
+        url, timeout = services.read_urls[0]
+        self.assertTrue(url.endswith("/parquet/hucs/11111111/reaches.parquet"))
+        self.assertTrue(url.startswith("https://www.hydroshare.org/resource/1edaa4d7b8e54fddb8e2ae4601dc78a9/"))
+        self.assertEqual(timeout, 90)
+
+    def test_rating_curve_ids_match_even_when_a_parquet_stores_them_as_numbers(self):
+        import pandas as pd
+
+        services = Services()
+        original = services.urlopen
+
+        def numeric_ids(url, timeout=None):
+            if url.endswith("/reaches.parquet"):
+                import io
+
+                buffer = io.BytesIO()
+                pd.DataFrame({"feature_id": [101, 102, 102]}).to_parquet(buffer)
+                services.read_urls.append((url, timeout))
+                return _Response(buffer.getvalue())
+            return original(url, timeout)
+
+        services.urlopen = numeric_ids
+        namespace = self.namespace(services)
+        with services.patches():
+            self.assertEqual(namespace["__hand_fim_feature_ids"]("11111111", set(STREAMING_HUCS)), {"101", "102"})
+
+    def test_a_huc8_outside_the_dataset_is_empty_without_a_request(self):
+        services = Services()
+        namespace = self.namespace(services)
+        with services.patches():
+            self.assertEqual(namespace["__hand_fim_feature_ids"]("99999999", set(STREAMING_HUCS)), set())
+        self.assertEqual(services.read_urls, [])
+
+    def test_download_failures_for_a_covered_huc8_are_not_mistaken_for_missing_data(self):
         from urllib.error import HTTPError
 
         services = Services()
         namespace = self.namespace(services)
         with services.patches():
             with self.assertRaises(HTTPError) as raised:
-                namespace["__hand_fim_feature_ids"](SERVER_ERROR_HUC8)
-        self.assertEqual(raised.exception.code, 503)
+                namespace["__hand_fim_feature_ids"](SERVER_ERROR_HUC8, set(STREAMING_HUCS))
+        self.assertEqual(raised.exception.code, 500)
 
     def test_coverage_split_reports_each_reason(self):
         import geopandas as gpd
@@ -304,8 +378,8 @@ class DamBreakHelperTests(unittest.TestCase):
         covered, dropped = namespace["__split_by_hand_fim_coverage"](reaches, {"A": {"1"}, "B": set()})
         self.assertEqual(list(covered["feature_id"]), ["1"])
         self.assertEqual(dict(zip(dropped["feature_id"], dropped["reason"])), {
-            "2": "reach is not in the HUC-8 hydrotable",
-            "3": "HUC-8 has no HAND-FIM data",
+            "2": "reach has no rating curve in the streaming dataset",
+            "3": "HUC-8 is not in the streaming dataset",
             "4": "no HUC-8 contains the reach",
         })
         self.assertIsInstance(dropped["reason"], pd.Series)
@@ -321,7 +395,10 @@ class DamBreakHelperTests(unittest.TestCase):
         self.assertIn("3 of 4 reaches can be mapped; 1 dropped", output)
         self.assertIn("11111111, 22222222", output)
         self.assertNotIn("Warning", output)
-        self.assertEqual([url.split("/")[-2] for url, _ in services.read_urls], ["11111111", "22222222"])
+        self.assertIn("Streaming dataset: HAND-FIM version 4.5.2.11, 3 HUC-8 watersheds.", output)
+        self.assertEqual([url.rsplit("/", 1)[-1] for url, _ in services.read_urls],
+                         ["dataset-info.txt", "reaches.parquet", "reaches.parquet"])
+        self.assertEqual([url.split("/")[-2] for url, _ in services.read_urls[1:]], ["11111111", "22222222"])
 
     def test_trace_that_falls_short_of_the_distance_warns(self):
         services = Services(comids=(101, 102))
@@ -368,7 +445,7 @@ class DamBreakHelperTests(unittest.TestCase):
             exec(self.sources[cell_id], namespace)
         self.assertEqual(shown.call_count, 2)
         dropped_frame = shown.call_args_list[1].args[0]
-        self.assertEqual(list(dropped_frame["reason"]), ["reach is not in the HUC-8 hydrotable"])
+        self.assertEqual(list(dropped_frame["reason"]), ["reach has no rating curve in the streaming dataset"])
 
 
 if __name__ == "__main__":

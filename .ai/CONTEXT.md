@@ -151,21 +151,31 @@ with current `async-retriever`.
   mocked SDK/auth/submission/monitoring workflow.
 - **`notebooks/dam-break/oroville_dam_break.ipynb`** — Oroville Dam emergency-spillway
   failure case study (Epic CAM-1764), built in stages; so far steps 1-2. Run with the
-  `notebooks` Pixi environment (no `%pip`). `pynhd` `NLDI().navigate_byloc` traces the
-  downstream main stem from `DAM_LONLAT` (reach 24689339) with the distance rounded up to
-  whole km and the last reach kept whole, so it covers *at least* `DOWNSTREAM_MILES`
-  (default 40; ~42 miles / 90 reaches). `pygeohydro` `WBD("huc8")` supplies watersheds and a
-  midpoint join assigns HUC-8. Reaches missing from the HUC-8's `hydrotable.csv` (read with
-  `pandas.read_csv(usecols=["feature_id"])`) in `HAND_FIM_DATA_VERSION` (`hand_fim_4_5_2_11`,
-  the dataset the service reads) are dropped: 51 of 90 map, 39 drop. Do not use pynhd's
-  `comid_byloc`: it raises a CRS error on current NLDI responses (`navigate_byloc` works, and
-  the helper turns that error into a readable one). There are no retries; rerun the cell if a
-  USGS service times out. HyRiver would create `./cache` even when disabled, so the setup cell
-  points `HYRIVER_CACHE_NAME` at the temp dir. Underscore-prefixed helpers follow the repo
-  convention. The plot uses the USGS topo basemap because OpenStreetMap's tile server returns
-  "Access blocked" images that contextily draws without raising. No saved outputs.
+  `notebooks` Pixi environment (no `%pip`). **Targets streaming execution mode**: the coverage
+  filter reads the prepared streaming dataset at `STREAMING_DATASET_URL` (default: the shared
+  HydroShare resource `1edaa4d7b8e54fddb8e2ae4601dc78a9/.../parquet`, the same as
+  `docker-compose.yml`'s `STREAM_INPUT_PREFIX`; a deployment may use another, so it is a
+  visible setting). It reads `dataset-info.txt` (HAND-FIM version and the HUC-8 list), then
+  each HUC-8's `reaches.parquet` (`feature_id` column) with `urllib` (no fsspec). HydroShare
+  answers a missing path with HTTP 500, not 404, so HUC-8 membership comes from the list and
+  download errors are raised. `pynhd` `NLDI().navigate_byloc` traces the downstream main stem
+  from `DAM_LONLAT` (reach 24689339) with the distance rounded up to whole km and the last
+  reach kept whole, so it covers *at least* `DOWNSTREAM_MILES` (default 40; ~42 miles / 90
+  reaches). `pygeohydro` `WBD("huc8")` supplies watersheds and a midpoint join assigns HUC-8.
+  Result for the default case: 44 of 90 reaches map, 46 drop (23% of the length). The streaming
+  dataset is a strict subset of NOAA's `hydrotable.csv` (665 vs 687 reaches for 18020159): it
+  omits lake/reservoir reaches (LakeID set), which here includes the dam reach and the first
+  ~5 miles below it. NOAA's default-mode tables would map 51. Many reaches have no rating curve
+  in either (63% of NWM reaches in 18020159) even though they exist in the NWM streams and
+  catchment layers. Do not use pynhd's `comid_byloc`: it raises a CRS error on current NLDI
+  responses (`navigate_byloc` works, and the helper turns that error into a readable one).
+  There are no retries; rerun the cell if a USGS or HydroShare service times out. HyRiver
+  would create `./cache` even when disabled, so the setup cell points `HYRIVER_CACHE_NAME` at
+  the temp dir. Underscore-prefixed helpers follow the repo convention. The plot uses the USGS
+  topo basemap because OpenStreetMap's tile server returns "Access blocked" images that
+  contextily draws without raising. No saved outputs.
 - **`tests/test_dam_break_notebook.py`** — Notebook structure checks (run anywhere) plus
-  helper and end-to-end cell tests with pynhd/pygeohydro/pandas mocked (skipped outside the `notebooks`
+  helper and end-to-end cell tests with pynhd, pygeohydro and urllib mocked (skipped outside the `notebooks`
   environment). Run: `PYTHONPATH=src pixi run -e notebooks python -m unittest tests.test_dam_break_notebook`.
 - **`src/fimbox_map.py`** — Packaged optional `fimbox[map]` ipyleaflet helper.
   `output_map(client, paths)` uses generated `/outputs` info/tile SDK operations

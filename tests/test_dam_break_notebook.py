@@ -1,7 +1,7 @@
 import builtins
 import io
 import json
-import time
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from importlib.util import find_spec
@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 NOTEBOOK = Path(__file__).resolve().parents[1] / "notebooks" / "dam-break" / "oroville_dam_break.ipynb"
 NEEDS_NOTEBOOK_ENV = unittest.skipUnless(
-    all(find_spec(name) for name in ("geopandas", "contextily", "matplotlib", "httpx", "shapely")),
+    all(find_spec(name) for name in ("geopandas", "contextily", "matplotlib", "pynhd", "pygeohydro", "shapely")),
     "run with: pixi run -e notebooks python -m unittest tests.test_dam_break_notebook",
 )
 
@@ -26,63 +26,83 @@ WATERSHEDS = {
     "11111111": [[-121.512, 39.5], [-121.480, 39.5], [-121.480, 39.6], [-121.512, 39.6], [-121.512, 39.5]],
     "22222222": [[-121.540, 39.5], [-121.512, 39.5], [-121.512, 39.6], [-121.540, 39.6], [-121.540, 39.5]],
 }
+SERVER_ERROR_HUC8 = "33333333"  # the fake bucket answers this HUC-8 with HTTP 503
 # Reach 104 has no hydrotable rows, like the short reaches HAND-FIM cannot map.
 HYDROTABLES = {
-    "11111111": "HydroID,branch_id,feature_id,stage\n1,0,101,1.0\n2,0,102,1.0\n3,0,102,2.0\n",
-    "22222222": "HydroID,branch_id,feature_id,stage\n4,0,103,1.0\n",
+    "11111111": ["101", "102", "102"],
+    "22222222": ["103"],
 }
 
 
-def flowline_features(comids):
-    return [
-        {"type": "Feature", "id": comid, "properties": {"nhdplus_comid": comid},
-         "geometry": {"type": "LineString", "coordinates": REACH_COORDINATES[comid]}}
-        for comid in comids
-    ]
+def flowlines(comids):
+    """Builds the GeoDataFrame pynhd's NLDI.navigate_byloc returns."""
+    import geopandas as gpd
+    from shapely.geometry import LineString
+
+    return gpd.GeoDataFrame(
+        {"nhdplus_comid": list(comids)},
+        geometry=[LineString(REACH_COORDINATES[comid]) for comid in comids], crs=4326,
+    )
 
 
-def watershed_features(hucs):
-    return [
-        {"type": "Feature", "properties": {"huc8": huc8},
-         "geometry": {"type": "Polygon", "coordinates": [WATERSHEDS[huc8]]}}
-        for huc8 in hucs
-    ]
+def watersheds(hucs):
+    """Builds the GeoDataFrame pygeohydro's WBD.bygeom returns."""
+    import geopandas as gpd
+    from shapely.geometry import Polygon
+
+    return gpd.GeoDataFrame(
+        {"huc8": list(hucs)}, geometry=[Polygon(WATERSHEDS[huc8]) for huc8 in hucs], crs=4326,
+    )
 
 
 class Services:
-    """Stands in for NLDI, the Watershed Boundary Dataset and the HAND-FIM bucket."""
+    """Stands in for pynhd (NLDI), pygeohydro (WBD) and the HAND-FIM bucket."""
 
-    def __init__(self, comids=(101, 102, 103, 104), hucs=("11111111", "22222222"), position=101):
+    def __init__(self, comids=(101, 102, 103, 104), hucs=("11111111", "22222222"), nldi_error=None):
         self.comids = comids
         self.hucs = hucs
-        self.position = position
-        self.requests = []
+        self.nldi_error = nldi_error
+        self.nldi_calls = []
+        self.wbd_calls = []
+        self.read_urls = []
 
-    def handler(self, request):
-        import httpx
+    def navigate_byloc(self, coords, navigation, source, distance=500, **kwargs):
+        self.nldi_calls.append({"coords": coords, "navigation": navigation, "source": source, "distance": distance, **kwargs})
+        if self.nldi_error:
+            raise self.nldi_error
+        return flowlines(self.comids)
 
-        self.requests.append(request)
-        path = request.url.path
-        if path.endswith("/position"):
-            if self.position is None:
-                return httpx.Response(200, json={"type": "FeatureCollection", "features": []})
-            return httpx.Response(200, json={"features": [{"properties": {"comid": self.position}}]})
-        if path.endswith("/navigation/DM/flowlines"):
-            return httpx.Response(200, json={"type": "FeatureCollection", "features": flowline_features(self.comids)})
-        if request.url.host == "hydro.nationalmap.gov":
-            return httpx.Response(200, json={"type": "FeatureCollection", "features": watershed_features(self.hucs)})
-        if request.url.host.startswith("ciroh-owp-hand-fim"):
-            huc8 = path.split("/")[-2]
-            if huc8 in HYDROTABLES:
-                return httpx.Response(200, text=HYDROTABLES[huc8])
-            return httpx.Response(404, text="missing")
-        return httpx.Response(500, text="unexpected request " + str(request.url))
+    def bygeom(self, geometry, *args, **kwargs):
+        self.wbd_calls.append(geometry)
+        return watersheds(self.hucs)
 
-    def client_factory(self):
-        import httpx
+    def read_csv(self, url, **kwargs):
+        import pandas as pd
+        from urllib.error import HTTPError
 
-        real_client = httpx.Client
-        return lambda **kwargs: real_client(transport=httpx.MockTransport(self.handler), **kwargs)
+        self.read_urls.append((url, kwargs))
+        huc8 = url.split("/")[-2]
+        if huc8 == SERVER_ERROR_HUC8:
+            raise HTTPError(url, 503, "Service Unavailable", {}, None)
+        if huc8 not in HYDROTABLES:
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        return pd.DataFrame({"feature_id": HYDROTABLES[huc8]})
+
+    def patches(self):
+        """Patches the library entry points the notebook's setup cell imports."""
+        from contextlib import ExitStack
+
+        stack = ExitStack()
+        # The notebook keeps the names it imported during setup, so these mocks look the
+        # fake's methods up on every call; replacing a method on the fake then takes effect.
+        nldi = MagicMock()
+        nldi.return_value.navigate_byloc.side_effect = lambda *args, **kwargs: self.navigate_byloc(*args, **kwargs)
+        wbd = MagicMock()
+        wbd.return_value.bygeom.side_effect = lambda *args, **kwargs: self.bygeom(*args, **kwargs)
+        stack.enter_context(patch("pynhd.NLDI", nldi))
+        stack.enter_context(patch("pygeohydro.WBD", wbd))
+        stack.enter_context(patch("pandas.read_csv", lambda *args, **kwargs: self.read_csv(*args, **kwargs)))
+        return stack
 
 
 class DamBreakNotebookTests(unittest.TestCase):
@@ -123,17 +143,19 @@ class DamBreakHelperTests(unittest.TestCase):
             for cell in notebook["cells"] if cell["cell_type"] == "code"
         }
 
-    def namespace(self, **overrides):
+    def namespace(self, services=None, **overrides):
+        """Runs the setup, config and helper cells with the services patched, like a fresh kernel."""
         namespace = {}
-        for cell_id in ("setup", "config", "helpers"):
-            exec(self.sources[cell_id], namespace)
+        with (services or Services()).patches():
+            for cell_id in ("setup", "config", "helpers"):
+                exec(self.sources[cell_id], namespace)
         namespace.update(overrides)
         return namespace
 
     def run_cells(self, services, cell_ids=("trace", "coverage"), **overrides):
-        namespace = self.namespace(**overrides)
+        namespace = self.namespace(services, **overrides)
         output = io.StringIO()
-        with patch("httpx.Client", services.client_factory()), redirect_stdout(output):
+        with services.patches(), redirect_stdout(output):
             for cell_id in cell_ids:
                 exec(self.sources[cell_id], namespace)
         return namespace, output.getvalue()
@@ -150,6 +172,14 @@ class DamBreakHelperTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"pixi run -e notebooks jupyter lab"):
                 exec(self.sources["setup"], {})
 
+    def test_setup_keeps_hyriver_caches_out_of_the_working_directory(self):
+        with patch.dict("os.environ", {}, clear=False) as environment:
+            environment.pop("HYRIVER_CACHE_DISABLE", None)
+            environment.pop("HYRIVER_CACHE_NAME", None)
+            self.namespace()
+            self.assertEqual(environment["HYRIVER_CACHE_DISABLE"], "true")
+            self.assertTrue(environment["HYRIVER_CACHE_NAME"].startswith(tempfile.gettempdir()))
+
     def test_invalid_downstream_miles_are_rejected(self):
         namespace = {}
         exec(self.sources["setup"], namespace)
@@ -159,150 +189,105 @@ class DamBreakHelperTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "DOWNSTREAM_MILES"):
                     exec(source, dict(namespace))
 
-    def test_get_json_retries_server_errors_then_succeeds(self):
-        import httpx
+    def test_trace_starts_at_the_dam_and_rounds_the_distance_up_to_whole_kilometres(self):
+        for miles, kilometres in ((0.5, 1), (2, 4), (40, 65), (41, 66)):
+            with self.subTest(miles=miles):
+                services = Services()
+                namespace = self.namespace(services)
+                with services.patches():
+                    namespace["__trace_downstream"]((-121.4876, 39.5383), miles)
+                call = services.nldi_calls[0]
+                self.assertEqual(call["coords"], (-121.4876, 39.5383))
+                self.assertEqual((call["navigation"], call["source"]), ("downstreamMain", "flowlines"))
+                self.assertEqual(call["distance"], kilometres)
+                self.assertGreaterEqual(call["distance"], miles * 1.609344)
+                self.assertFalse(call.get("trim_start", False))
 
-        statuses = iter([504, 503, 200])
-        calls = []
-
-        def handler(request):
-            calls.append(request)
-            status = next(statuses)
-            return httpx.Response(status, json={"ok": True}) if status == 200 else httpx.Response(status)
-
-        namespace = self.namespace()
-        with httpx.Client(transport=httpx.MockTransport(handler)) as client, patch.object(time, "sleep") as sleep:
-            result = namespace["__get_json"](client, "https://example.test/x", {})
-        self.assertEqual(result, {"ok": True})
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(sleep.call_count, 2)
-
-    def test_get_json_gives_up_with_the_last_problem(self):
-        import httpx
-
-        namespace = self.namespace()
-        transport = httpx.MockTransport(lambda request: httpx.Response(504))
-        with httpx.Client(transport=transport) as client, patch.object(time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "failed after 4 attempts.*HTTP 504"):
-                namespace["__get_json"](client, "https://example.test/x", {})
-
-    def test_get_json_does_not_retry_client_errors(self):
-        import httpx
-
-        calls = []
-
-        def handler(request):
-            calls.append(request)
-            return httpx.Response(404)
-
-        namespace = self.namespace()
-        with httpx.Client(transport=httpx.MockTransport(handler)) as client, patch.object(time, "sleep"):
-            with self.assertRaises(httpx.HTTPStatusError):
-                namespace["__get_json"](client, "https://example.test/x", {})
-        self.assertEqual(len(calls), 1)
-
-    def test_get_json_retries_dropped_connections(self):
-        import httpx
-
-        attempts = []
-
-        def handler(request):
-            attempts.append(request)
-            if len(attempts) == 1:
-                raise httpx.ConnectError("dropped")
-            return httpx.Response(200, json={"ok": 1})
-
-        namespace = self.namespace()
-        with httpx.Client(transport=httpx.MockTransport(handler)) as client, patch.object(time, "sleep"):
-            self.assertEqual(namespace["__get_json"](client, "https://example.test/x", {}), {"ok": 1})
-
-    def test_get_json_rejects_non_json(self):
-        import httpx
-
-        namespace = self.namespace()
-        transport = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>"))
-        with httpx.Client(transport=transport) as client:
-            with self.assertRaisesRegex(RuntimeError, "did not return JSON"):
-                namespace["__get_json"](client, "https://example.test/x", {})
-
-    def test_start_reach_is_found_and_returned_as_text(self):
+    def test_trace_returns_whole_reaches_in_downstream_order_with_lengths(self):
         services = Services()
-        namespace = self.namespace()
-        with patch("httpx.Client", services.client_factory()):
-            import httpx
-
-            with httpx.Client() as client:
-                self.assertEqual(namespace["__find_start_comid"](client, (-121.4876, 39.5383)), "101")
-        self.assertEqual(services.requests[0].url.params["coords"], "POINT(-121.4876 39.5383)")
-
-    def test_no_reach_at_the_point_is_an_explicit_error(self):
-        services = Services(position=None)
-        namespace = self.namespace()
-        with patch("httpx.Client", services.client_factory()):
-            import httpx
-
-            with httpx.Client() as client:
-                with self.assertRaisesRegex(RuntimeError, "No NHDPlus reach found"):
-                    namespace["__find_start_comid"](client, (0.0, 0.0))
-
-    def test_trace_requests_the_distance_in_km_without_trimming_and_keeps_whole_reaches(self):
-        services = Services()
-        namespace = self.namespace()
-        with patch("httpx.Client", services.client_factory()):
-            import httpx
-
-            with httpx.Client() as client:
-                reaches = namespace["__trace_downstream"](client, "101", 2)
-        query = dict(services.requests[0].url.params)
-        self.assertAlmostEqual(float(query["distance"]), 2 * 1.609344)
-        self.assertEqual(query["trimStart"], "false")
+        namespace = self.namespace(services)
+        with services.patches():
+            reaches = namespace["__trace_downstream"]((-121.4876, 39.5383), 2)
         self.assertEqual(list(reaches["feature_id"]), ["101", "102", "103", "104"])
-        self.assertTrue((reaches["length_km"].between(0.8, 0.9)).all())
+        self.assertTrue(reaches["length_km"].between(0.8, 0.9).all())
         self.assertAlmostEqual(reaches["cumulative_km"].iloc[-1], reaches["length_km"].sum())
         self.assertTrue(reaches["cumulative_km"].is_monotonic_increasing)
         self.assertEqual(reaches.crs.to_epsg(), 4326)
+        self.assertEqual(list(reaches.columns), ["feature_id", "length_km", "cumulative_km", "geometry"])
 
-    def test_trace_rejects_reaches_out_of_downstream_order(self):
-        services = Services(comids=(101, 103, 102))
-        namespace = self.namespace()
-        with patch("httpx.Client", services.client_factory()):
-            import httpx
+    def test_no_reach_at_the_point_is_a_readable_error(self):
+        # pynhd raises this ValueError when NLDI returns nothing for the point.
+        crs_error = ValueError("Cannot transform naive geometries.  Please set a crs on the object first.")
+        services = Services(nldi_error=crs_error)
+        namespace = self.namespace(services)
+        with services.patches():
+            with self.assertRaisesRegex(RuntimeError, "No NHDPlus reach found at longitude 0.0, latitude 0.0") as raised:
+                namespace["__trace_downstream"]((0.0, 0.0), 2)
+        self.assertIs(raised.exception.__cause__, crs_error)
 
-            with httpx.Client() as client:
-                with self.assertRaisesRegex(RuntimeError, "out of downstream order"):
-                    namespace["__trace_downstream"](client, "101", 2)
-
-    def test_trace_with_no_reaches_is_an_explicit_error(self):
+    def test_an_empty_trace_is_a_readable_error(self):
         services = Services(comids=())
-        namespace = self.namespace()
-        with patch("httpx.Client", services.client_factory()):
-            import httpx
+        namespace = self.namespace(services)
+        with services.patches():
+            with self.assertRaisesRegex(RuntimeError, "No NHDPlus reach found"):
+                namespace["__trace_downstream"]((-121.4876, 39.5383), 2)
 
-            with httpx.Client() as client:
-                with self.assertRaisesRegex(RuntimeError, "no reaches downstream"):
-                    namespace["__trace_downstream"](client, "101", 2)
+    def test_other_nldi_failures_are_not_hidden(self):
+        services = Services(nldi_error=ConnectionError("USGS is down"))
+        namespace = self.namespace(services)
+        with services.patches():
+            with self.assertRaisesRegex(ConnectionError, "USGS is down"):
+                namespace["__trace_downstream"]((-121.4876, 39.5383), 2)
 
     def test_huc8_is_assigned_per_reach_midpoint_and_unmatched_reaches_are_empty(self):
         services = Services(hucs=("11111111",))
-        namespace = self.namespace()
-        with patch("httpx.Client", services.client_factory()):
-            import httpx
-
-            with httpx.Client() as client:
-                reaches = namespace["__assign_huc8"](client, namespace["__trace_downstream"](client, "101", 2))
+        namespace = self.namespace(services)
+        with services.patches():
+            reaches = namespace["__assign_huc8"](namespace["__trace_downstream"]((-121.4876, 39.5383), 2))
         self.assertEqual(list(reaches["huc8"].fillna("none")), ["11111111", "11111111", "none", "none"])
         self.assertEqual(len(reaches), 4)
+        self.assertEqual(len(services.wbd_calls), 1)
+        self.assertEqual(len(services.wbd_calls[0]), 4)
 
-    def test_hydrotable_ids_stream_the_feature_id_column(self):
+    def test_huc8_assignment_does_not_duplicate_a_reach_on_a_boundary(self):
+        from shapely.geometry import Polygon
+
         services = Services()
-        namespace = self.namespace()
-        with patch("httpx.Client", services.client_factory()):
-            import httpx
+        overlap = [[-121.508, 39.5], [-121.502, 39.5], [-121.502, 39.6], [-121.508, 39.6], [-121.508, 39.5]]  # covers reach 102's midpoint (-121.505), which 11111111 also contains
+        namespace = self.namespace(services)
+        original = services.bygeom
 
-            with httpx.Client() as client:
-                self.assertEqual(namespace["__hand_fim_feature_ids"](client, "11111111"), {"101", "102"})
-                self.assertEqual(namespace["__hand_fim_feature_ids"](client, "99999999"), set())
-        self.assertIn("hand_fim_4_5_2_11/11111111/hydrotable.csv", str(services.requests[0].url))
+        def overlapping(geometry, *args, **kwargs):
+            frame = original(geometry)
+            frame.loc[len(frame)] = ["33333333", Polygon(overlap)]
+            return frame
+
+        services.bygeom = overlapping
+        with services.patches():
+            reaches = namespace["__assign_huc8"](namespace["__trace_downstream"]((-121.4876, 39.5383), 2))
+        self.assertEqual(len(reaches), 4)
+        self.assertFalse(reaches.index.duplicated().any())
+        self.assertEqual(reaches.loc[1, "huc8"], "11111111")  # the first watershed wins
+
+    def test_hydrotable_ids_read_only_the_feature_id_column_from_the_versioned_url(self):
+        services = Services()
+        namespace = self.namespace(services)
+        with services.patches():
+            self.assertEqual(namespace["__hand_fim_feature_ids"]("11111111"), {"101", "102"})
+            self.assertEqual(namespace["__hand_fim_feature_ids"]("99999999"), set())
+        url, kwargs = services.read_urls[0]
+        self.assertTrue(url.endswith("/hand_fim_4_5_2_11/11111111/hydrotable.csv"))
+        self.assertEqual(kwargs, {"usecols": ["feature_id"], "dtype": str})
+
+    def test_hydrotable_server_errors_are_not_mistaken_for_missing_data(self):
+        from urllib.error import HTTPError
+
+        services = Services()
+        namespace = self.namespace(services)
+        with services.patches():
+            with self.assertRaises(HTTPError) as raised:
+                namespace["__hand_fim_feature_ids"](SERVER_ERROR_HUC8)
+        self.assertEqual(raised.exception.code, 503)
 
     def test_coverage_split_reports_each_reason(self):
         import geopandas as gpd
@@ -331,10 +316,12 @@ class DamBreakHelperTests(unittest.TestCase):
         self.assertEqual(list(namespace["hand_fim_reaches"]["feature_id"]), ["101", "102", "103"])
         self.assertEqual(list(namespace["hand_fim_reaches"]["huc8"]), ["11111111", "11111111", "22222222"])
         self.assertEqual(list(namespace["dropped"]["feature_id"]), ["104"])
+        self.assertIn("Start reach: 101", output)
         self.assertIn("traced 2.1 miles over 4 reaches", output)
         self.assertIn("3 of 4 reaches can be mapped; 1 dropped", output)
         self.assertIn("11111111, 22222222", output)
         self.assertNotIn("Warning", output)
+        self.assertEqual([url.split("/")[-2] for url, _ in services.read_urls], ["11111111", "22222222"])
 
     def test_trace_that_falls_short_of_the_distance_warns(self):
         services = Services(comids=(101, 102))
@@ -350,7 +337,7 @@ class DamBreakHelperTests(unittest.TestCase):
         self.assertNotIn("Warning", output)
 
     def test_coverage_cell_fails_when_nothing_can_be_mapped(self):
-        services = Services(comids=(104,), hucs=("22222222",), position=104)
+        services = Services(comids=(104,), hucs=("22222222",))
         with self.assertRaisesRegex(RuntimeError, "can map none of the traced reaches"):
             self.run_cells(services, DOWNSTREAM_MILES=0.5)
 

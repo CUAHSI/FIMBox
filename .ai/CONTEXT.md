@@ -151,17 +151,21 @@ with current `async-retriever`.
   mocked SDK/auth/submission/monitoring workflow.
 - **`notebooks/dam-break/oroville_dam_break.ipynb`** — Oroville Dam emergency-spillway
   failure case study (Epic CAM-1764), built in stages; so far steps 1-2. Run with the
-  `notebooks` Pixi environment (no `%pip`). Fixes the dam point (NHDPlus COMID 24689339),
-  traces the NLDI downstream main stem with `httpx` (not pynhd: its `comid_byloc` breaks on
-  current NLDI responses) until it covers *at least* `DOWNSTREAM_MILES` (default 40; the last
-  reach is not trimmed, so ~42 miles / 90 reaches), assigns HUC-8 with one WBD bounding-box
-  query plus a local midpoint join, and drops reaches missing from the HUC-8's
-  `hydrotable.csv` in `HAND_FIM_DATA_VERSION` (`hand_fim_4_5_2_11`, the dataset the service
-  reads; 51 of 90 map, 39 drop). Underscore-prefixed helpers follow the repo convention.
-  The plot uses the USGS topo basemap because OpenStreetMap's tile server returns "Access
-  blocked" images that contextily draws without raising. No saved outputs.
+  `notebooks` Pixi environment (no `%pip`). `pynhd` `NLDI().navigate_byloc` traces the
+  downstream main stem from `DAM_LONLAT` (reach 24689339) with the distance rounded up to
+  whole km and the last reach kept whole, so it covers *at least* `DOWNSTREAM_MILES`
+  (default 40; ~42 miles / 90 reaches). `pygeohydro` `WBD("huc8")` supplies watersheds and a
+  midpoint join assigns HUC-8. Reaches missing from the HUC-8's `hydrotable.csv` (read with
+  `pandas.read_csv(usecols=["feature_id"])`) in `HAND_FIM_DATA_VERSION` (`hand_fim_4_5_2_11`,
+  the dataset the service reads) are dropped: 51 of 90 map, 39 drop. Do not use pynhd's
+  `comid_byloc`: it raises a CRS error on current NLDI responses (`navigate_byloc` works, and
+  the helper turns that error into a readable one). There are no retries; rerun the cell if a
+  USGS service times out. HyRiver would create `./cache` even when disabled, so the setup cell
+  points `HYRIVER_CACHE_NAME` at the temp dir. Underscore-prefixed helpers follow the repo
+  convention. The plot uses the USGS topo basemap because OpenStreetMap's tile server returns
+  "Access blocked" images that contextily draws without raising. No saved outputs.
 - **`tests/test_dam_break_notebook.py`** — Notebook structure checks (run anywhere) plus
-  mocked NLDI/WBD/S3 helper and end-to-end cell tests (skipped outside the `notebooks`
+  helper and end-to-end cell tests with pynhd/pygeohydro/pandas mocked (skipped outside the `notebooks`
   environment). Run: `PYTHONPATH=src pixi run -e notebooks python -m unittest tests.test_dam_break_notebook`.
 - **`src/fimbox_map.py`** — Packaged optional `fimbox[map]` ipyleaflet helper.
   `output_map(client, paths)` uses generated `/outputs` info/tile SDK operations

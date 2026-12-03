@@ -56,7 +56,8 @@ keyring = ">=25.6,<26"
 
 [feature.notebooks.pypi-dependencies]
 fimbox = { path = ".", editable = true }
-hsclient = "*"
+# S3 support (s3_client, s3_list_objects) is only in the 1.2.0 pre-releases; 1.1.9 has none.
+hsclient = ">=1.2.0b2"
 
 [environments]
 notebooks = { features = ["notebooks"], no-default-feature = true }

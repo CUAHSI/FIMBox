@@ -174,6 +174,24 @@ with current `async-retriever`.
   the temp dir. Underscore-prefixed helpers follow the repo convention. The plot uses the USGS
   topo basemap because OpenStreetMap's tile server returns "Access blocked" images that
   contextily draws without raising. No saved outputs.
+- **`notebooks/dam-break/list_hydroshare_files.py`** — Standalone script that lists every
+  file in a HydroShare resource over S3 (default: the shared streaming dataset, 12,000+ files,
+  where the web page and REST listing are slow). Follows hsclient's S3 docs
+  (`docs/api/s3.md` and `docs/examples/hydroshare-s3-data-access.ipynb` on the hsclient GitHub):
+  sign in with username/password, `hs.resource(id, validate=False)`, then
+  `s3_list_objects(recursive=True, include_folders=False)`. One sorted path per line on stdout,
+  count and errors on stderr; `--folder` limits it. Credentials come from
+  `HYDROSHARE_USERNAME`/`HYDROSHARE_PASSWORD` or a hidden prompt, and there is deliberately no
+  password option. Anonymous S3 listing is denied, and OAuth tokens (including the FIMBox session
+  token) do not work because hsclient exchanges a username and password for S3 keys. S3 support
+  exists only in hsclient 1.2.0b2+ (1.1.9 has none), so `pixi.toml` pins `hsclient>=1.2.0b2`, which
+  adds `s3fs`. The script checks for S3 support before asking for a password. It has only been run
+  against HydroShare with a fake account (rejected login) and against mocks, not with real
+  credentials. hsclient reports this resource's bucket as
+  `hydroshare-403701-prod-cloud-native-resource`, not `resource` as in `cloud_hand_fim.ipynb`.
+- **`tests/test_list_hydroshare_files.py`** — Argument, credential, sign-in, listing and exit-status
+  tests. The listing tests run hsclient's real `Resource.s3_list_objects` against a fake S3
+  filesystem that returns keys unsorted and distinguishes folders from files.
 - **`tests/test_dam_break_notebook.py`** — Notebook structure checks (run anywhere) plus
   helper and end-to-end cell tests with pynhd, pygeohydro and urllib mocked (skipped outside the `notebooks`
   environment). Run: `PYTHONPATH=src pixi run -e notebooks python -m unittest tests.test_dam_break_notebook`.

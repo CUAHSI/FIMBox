@@ -721,6 +721,22 @@ class CloudJobTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "API connection failed. Check that API_URL is reachable"):
             namespace["call_api"](operation, client=MagicMock())
 
+    def test_the_login_address_is_printed_as_text_as_well_as_shown_as_a_link(self):
+        url = "https://api.example.org/auth/device/verify?code=" + "a" * 43
+        login = MagicMock()
+        login.return_value.authorization_url = url
+        login.return_value.wait.return_value = "browser-session-token"
+        shown = []
+        with patch("IPython.display.display", side_effect=shown.append):
+            namespace, output = self.run_job(FakeFimboxApi(), cells=("authentication",), env_token="", login=login, display=shown.append)
+        self.assertIn(f"copy this address into your browser:\n{url}\n", output)
+        self.assertIn("use only the newest one", output)
+        self.assertEqual(len(shown), 1)
+        self.assertIn(f'href="{url}"', shown[0].data)
+        self.assertEqual(namespace["session_token"], "browser-session-token")
+        self.assertNotIn("browser-session-token", output)
+        login.assert_called_once()
+
     def test_authentication_says_which_api_it_is_using(self):
         _, output = self.run_job(FakeFimboxApi(), cells=("authentication",))
         self.assertIn("FIMBox API: https://api.example.org", output)
@@ -773,14 +789,14 @@ class CloudJobTests(unittest.TestCase):
         self.assertEqual([reach.reach_id for reach in namespace["scenarios"][0].reaches], ["7968063"])
         self.assertIsInstance(namespace["scenarios"], list)
 
-    def run_job(self, api, resume_job_id="", cells=("authentication", "connect", "submission", "monitoring"), **extra):
+    def run_job(self, api, resume_job_id="", cells=("authentication", "connect", "submission", "monitoring"), env_token="notebook-test-token", login=None, **extra):
         """Runs the cloud cells against the fake API; returns the namespace and what was printed."""
         from fimbox_sdk import AuthenticatedClient, Client
 
         namespace = self.namespace(hand_fim_reaches=self.reaches(), peak_flow_cms=3171.4868)
         namespace.update({"RESUME_JOB_ID": resume_job_id, "POLL_SECONDS": 0, "WAIT_SECONDS": 60,
                           "WORKSPACE_LOCATION": WORKSPACE_LOCATION, **extra})
-        namespace["begin_login"] = MagicMock()
+        namespace["begin_login"] = login or MagicMock()
         transport = httpx.MockTransport(api.respond)
         public_http = httpx.Client(transport=transport, base_url=namespace["API_URL"])
         self.addCleanup(public_http.close)
@@ -789,7 +805,7 @@ class CloudJobTests(unittest.TestCase):
                 patch.object(Client, "get_httpx_client", return_value=public_http), \
                 patch.object(AuthenticatedClient, "get_httpx_client", autospec=True,
                              side_effect=lambda client: authenticated_http.headers.update(client._headers) or authenticated_http), \
-                patch.dict("os.environ", {"FIMBOX_SESSION_TOKEN": "notebook-test-token"}), redirect_stdout(output):
+                patch.dict("os.environ", {"FIMBOX_SESSION_TOKEN": env_token}), redirect_stdout(output):
             exec(self.sources["scenario"], namespace)
             for cell in cells:
                 exec(self.sources[cell], namespace)

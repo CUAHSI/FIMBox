@@ -3,11 +3,12 @@ List the files stored in a HydroShare resource, over S3.
 
 HydroShare resources can hold thousands of files, and its web page and REST file
 listing are slow for those. This script lists them through HydroShare's S3
-interface using hsclient, which prints one path per line (relative to the
-resource's contents folder) on standard output. Progress and errors go to
-standard error, so the listing can be piped or redirected:
+interface using hsclient, and saves one path per line (relative to the
+resource's contents folder) to files.txt next to this script. Progress and
+errors go to standard error. Use --output to save somewhere else, or
+--output - to print the listing on standard output so it can be piped:
 
-    pixi run -e notebooks python notebooks/dam-break/list_hydroshare_files.py > files.txt
+    pixi run -e notebooks python notebooks/dam-break/list_hydroshare_files.py
 
 Listing needs a HydroShare username and password. hsclient exchanges them for
 temporary S3 credentials, which is why HydroShare OAuth tokens, including the
@@ -37,7 +38,9 @@ import argparse
 import getpass
 import os
 import sys
+from pathlib import Path
 
+DEFAULT_OUTPUT = Path(__file__).resolve().with_name("files.txt")
 DEFAULT_RESOURCE_ID = "1edaa4d7b8e54fddb8e2ae4601dc78a9"  # the shared streaming HAND-FIM dataset
 USERNAME_VARIABLE = "HYDROSHARE_USERNAME"
 PASSWORD_VARIABLE = "HYDROSHARE_PASSWORD"
@@ -54,7 +57,7 @@ def __parse_arguments(argv):
     """
 
     parser = argparse.ArgumentParser(
-        description="List the files in a HydroShare resource over S3, one path per line.",
+        description="List the files in a HydroShare resource over S3, saving one path per line.",
         epilog=(
             f"Credentials come from the {USERNAME_VARIABLE} and {PASSWORD_VARIABLE} environment "
             "variables, or are prompted for. hsclient S3 documentation: "
@@ -69,6 +72,10 @@ def __parse_arguments(argv):
         "--folder", default="",
         help="Only list this folder of the resource, relative to its contents folder, "
              "for example parquet/hucs/18020159.",
+    )
+    parser.add_argument(
+        "--output", default=str(DEFAULT_OUTPUT),
+        help="The file to save the listing to, or - for standard output (default: %(default)s).",
     )
     parser.add_argument(
         "--username", default=None,
@@ -170,9 +177,28 @@ def __list_files(hydroshare, resource_id, folder):
     return sorted(files)
 
 
+def __write_listing(files, output):
+    """
+    Writes the file paths, one per line.
+
+    Arguments:
+        files - list[str]: The file paths.
+        output - str: The file to write, or - for standard output.
+    """
+
+    text = "".join(f"{path}\n" for path in files)
+    if output == "-":
+        sys.stdout.write(text)
+        return
+    try:
+        Path(output).write_text(text)
+    except OSError as error:
+        raise RuntimeError(f"Could not write {output}: {error}") from error
+
+
 def main(argv=None):
     """
-    Lists the files of a HydroShare resource to standard output.
+    Lists the files of a HydroShare resource and saves the listing.
 
     Arguments:
         argv - list[str] | None: The arguments after the program name, or None for sys.argv.
@@ -186,13 +212,13 @@ def main(argv=None):
         username, password = __credentials(arguments.username, os.environ, sys.stdin.isatty())
         hydroshare = __connect(hydroshare_class, username, password)
         files = __list_files(hydroshare, arguments.resource_id, arguments.folder)
+        __write_listing(files, arguments.output)
     except RuntimeError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    if files:
-        print("\n".join(files))
     where = f" under {arguments.folder}" if arguments.folder else ""
-    print(f"{len(files)} files{where} in resource {arguments.resource_id}", file=sys.stderr)
+    saved = "" if arguments.output == "-" else f", saved to {arguments.output}"
+    print(f"{len(files)} files{where} in resource {arguments.resource_id}{saved}", file=sys.stderr)
     return 0
 
 

@@ -1,6 +1,7 @@
 import contextlib
 import importlib.util
 import io
+import tempfile
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
@@ -102,6 +103,11 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(arguments.resource_id, RESOURCE_ID)
         self.assertEqual(arguments.folder, "")
         self.assertIsNone(arguments.username)
+
+    def test_output_defaults_to_files_txt_next_to_the_script(self):
+        arguments = call(self.script, "__parse_arguments", [])
+        self.assertEqual(Path(arguments.output), SCRIPT.with_name("files.txt"))
+        self.assertEqual(call(self.script, "__parse_arguments", ["--output", "-"]).output, "-")
 
     def test_resource_folder_and_username_can_be_given(self):
         arguments = call(self.script, "__parse_arguments", ["abc123", "--folder", "parquet/hucs", "--username", "tony"])
@@ -284,34 +290,66 @@ class MainTests(unittest.TestCase):
             status = self.script.main(argv)
         return status, output.getvalue(), errors.getvalue(), patches
 
-    def test_prints_one_path_per_line_on_stdout_and_the_count_on_stderr(self):
-        status, output, errors, patches = self.run_main([])
+    def test_saves_one_path_per_line_next_to_the_script_by_default(self):
+        written = {}
+        with patch.object(Path, "write_text", autospec=True, side_effect=lambda path, text: written.update({path: text})):
+            status, output, errors, patches = self.run_main([])
         self.assertEqual(status, 0)
-        self.assertEqual(output, "a.txt\nb.txt\n")
-        self.assertEqual(errors, f"2 files in resource {RESOURCE_ID}\n")
+        self.assertEqual(written, {SCRIPT.with_name("files.txt"): "a.txt\nb.txt\n"})
+        self.assertEqual(output, "")
+        self.assertEqual(errors, f"2 files in resource {RESOURCE_ID}, saved to {SCRIPT.with_name('files.txt')}\n")
         patches["__connect"].assert_called_once_with(self.hydroshare_class, "tony", "pw")
         patches["__list_files"].assert_called_once_with(self.hydroshare, RESOURCE_ID, "")
 
+    def test_output_saves_to_the_given_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "listing.txt"
+            status, output, errors, _ = self.run_main(["--output", str(target)])
+            self.assertEqual(target.read_text(), "a.txt\nb.txt\n")
+        self.assertEqual((status, output), (0, ""))
+        self.assertIn(f"saved to {target}", errors)
+
+    def test_output_dash_prints_to_stdout_and_the_count_goes_to_stderr(self):
+        status, output, errors, _ = self.run_main(["--output", "-"])
+        self.assertEqual(status, 0)
+        self.assertEqual(output, "a.txt\nb.txt\n")
+        self.assertEqual(errors, f"2 files in resource {RESOURCE_ID}\n")
+
     def test_the_folder_and_resource_arguments_reach_the_listing(self):
-        status, output, errors, patches = self.run_main(["abc", "--folder", "parquet"], files=["parquet/x"])
+        status, output, errors, patches = self.run_main(["abc", "--folder", "parquet", "--output", "-"], files=["parquet/x"])
         self.assertEqual(status, 0)
         patches["__list_files"].assert_called_once_with(self.hydroshare, "abc", "parquet")
         self.assertEqual(errors, "1 files under parquet in resource abc\n")
 
-    def test_an_empty_listing_prints_nothing_on_stdout(self):
-        status, output, errors, _ = self.run_main([], files=[])
+    def test_an_empty_listing_writes_an_empty_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "listing.txt"
+            status, output, errors, _ = self.run_main(["--output", str(target)], files=[])
+            self.assertEqual(target.read_text(), "")
         self.assertEqual((status, output), (0, ""))
         self.assertIn("0 files", errors)
 
-    def test_errors_exit_with_status_1_and_leave_stdout_empty(self):
-        status, output, errors, patches = self.run_main([], connect_error=RuntimeError("HydroShare rejected the username or password."))
+    def test_an_unwritable_output_is_an_error_naming_the_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "missing" / "listing.txt"
+            status, output, errors, _ = self.run_main(["--output", str(target)])
+        self.assertEqual((status, output), (1, ""))
+        self.assertIn(f"error: Could not write {target}", errors)
+
+    def test_errors_exit_with_status_1_and_do_not_touch_the_output_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "listing.txt"
+            target.write_text("previous\n")
+            status, output, errors, patches = self.run_main(
+                ["--output", str(target)], connect_error=RuntimeError("HydroShare rejected the username or password."))
+            self.assertEqual(target.read_text(), "previous\n")
         self.assertEqual(status, 1)
         self.assertEqual(output, "")
         self.assertEqual(errors, "error: HydroShare rejected the username or password.\n")
         patches["__list_files"].assert_not_called()
 
     def test_an_hsclient_without_s3_stops_before_any_credentials_are_requested(self):
-        status, output, errors, patches = self.run_main([], hsclient_error=RuntimeError("This hsclient has no S3 support"))
+        status, output, errors, patches = self.run_main(["--output", "-"], hsclient_error=RuntimeError("This hsclient has no S3 support"))
         self.assertEqual((status, output), (1, ""))
         self.assertIn("no S3 support", errors)
         patches["__credentials"].assert_not_called()
@@ -319,7 +357,7 @@ class MainTests(unittest.TestCase):
 
     def test_unexpected_exceptions_are_not_swallowed(self):
         with self.assertRaises(ZeroDivisionError):
-            self.run_main([], connect_error=ZeroDivisionError())
+            self.run_main(["--output", "-"], connect_error=ZeroDivisionError())
 
 
 if __name__ == "__main__":

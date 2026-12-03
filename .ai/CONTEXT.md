@@ -179,15 +179,17 @@ with current `async-retriever`.
   where the web page and REST listing are slow). Follows hsclient's S3 docs
   (`docs/api/s3.md` and `docs/examples/hydroshare-s3-data-access.ipynb` on the hsclient GitHub):
   sign in with username/password, `hs.resource(id, validate=False)`, then
-  `s3_list_objects(recursive=True, include_folders=False)`. One sorted path per line on stdout,
-  count and errors on stderr; `--folder` limits it. Credentials come from
+  `s3_list_objects(recursive=True, include_folders=False)`. One sorted path per line, saved by
+  default to `notebooks/dam-break/files.txt` next to the script (`--output PATH` to change it,
+  `--output -` for stdout; only written after a successful listing); count and errors go to
+  stderr; `--folder` limits it. Credentials come from
   `HYDROSHARE_USERNAME`/`HYDROSHARE_PASSWORD` or a hidden prompt, and there is deliberately no
   password option. Anonymous S3 listing is denied, and OAuth tokens (including the FIMBox session
   token) do not work because hsclient exchanges a username and password for S3 keys. S3 support
   exists only in hsclient 1.2.0b2+ (1.1.9 has none), so `pixi.toml` pins `hsclient>=1.2.0b2`, which
-  adds `s3fs`. The script checks for S3 support before asking for a password. It has only been run
-  against HydroShare with a fake account (rejected login) and against mocks, not with real
-  credentials. hsclient reports this resource's bucket as
+  adds `s3fs`. The script checks for S3 support before asking for a password. It has been run
+  against HydroShare with real credentials by the user (12,616 files in the streaming dataset) and
+  against mocks. hsclient reports this resource's bucket as
   `hydroshare-403701-prod-cloud-native-resource`, not `resource` as in `cloud_hand_fim.ipynb`.
 - **`tests/test_list_hydroshare_files.py`** — Argument, credential, sign-in, listing and exit-status
   tests. The listing tests run hsclient's real `Resource.s3_list_objects` against a fake S3

@@ -19,7 +19,7 @@ Re-running the notebook with the same slug updates that scenario's entry (set `o
 
 ## Scenario folders
 
-Each scenario also has a folder named by its slug containing `scenarios.json` (loaded into FIMBox), `reach_streamflow.csv`, `metadata.json` and `reach_map.html`. These are data products and are stored in the HydroShare resource under `scenario_data/`, not in this repository.
+Each scenario also has a folder named by its slug containing `scenarios.json` (loaded into FIMBox), `reach_streamflow.csv`, `metadata.json` and `reach_map.html`. The notebook writes them to the gitignored `data/output/kentucky_2022/<slug>/`. These are data products and are stored in the HydroShare resource under `scenario_data/`, not in this repository.
 
 ## Scenarios
 

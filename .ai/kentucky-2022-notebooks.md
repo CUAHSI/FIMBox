@@ -25,7 +25,7 @@ Local reference data for testing:
 
 | Notebook | Purpose | Known issues |
 |---|---|---|
-| `upstream_reaches_query` | Find upstream NWM reaches with USGS NLDI, read NWM v3.0 retrospective streamflow, build and save scenarios, write the catalog | Saves to a relative `saved_scenarios/` folder (the catalog now lives in `docs/scenarios/`). Slug, window and distance are edited in cells. Duplicate catalog entries were created by a slug typo earlier. |
+| `upstream_reaches_query` | Find upstream NWM reaches with USGS NLDI, read NWM v3.0 retrospective streamflow, build and save scenarios, write the catalog | **Revised.** Finds the repo root, writes scratch files and slug folders to gitignored `data/output/kentucky_2022/`, and writes the catalog to `docs/scenarios/`. Slug, window and distance are still edited in cells. Dependencies are a `pip install` line in the Setup cell (environment decision still open). Tested by running all code cells against live NLDI/NWM with a throwaway slug. |
 | `hand_fim_flood_gif` and `hand_fim_flood_gif_ky_100k_tributaries` | Mosaic the HAND-FIM outputs per timestep and make a flood GIF | Near-identical; differ only in job folder, title and GIF name. Hard-coded job folder paths. Candidates to merge into one parameterized notebook. |
 | `fimbox_usgs_gage_scenarios` | Build scenarios from a USGS gage record | Relative output folder named by gage and reach. |
 | `fimbox_huc8_one_hour_fresh` | Build a one-hour scenario for a whole HUC8 | Relative output folder. Written alongside a Streamlit prototype that is not in this repo. |

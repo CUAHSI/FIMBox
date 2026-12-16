@@ -9,6 +9,9 @@ purposes.
   repository (host CLI, container entry point, schema, patched fimserve code,
   rating-curve utilities), plus known gaps/issues.
 
+- `.ai/kentucky-2022-notebooks.md` — Handoff for revising the notebooks in
+  `notebooks/kentucky_2022/` (data locations, known issues, goals).
+
 Keep `.ai/CONTEXT.md` (and any other files added to `.ai/`) up to date when
 making structural changes to the project, so future sessions can rely on it.
 

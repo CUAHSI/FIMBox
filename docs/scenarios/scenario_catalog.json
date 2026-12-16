@@ -1,0 +1,100 @@
+[
+ {
+  "slug": "ky-mainstem-2022storm",
+  "name": "Kentucky River North Fork Mainstem Upstream of Jackson - Majority of Storm",
+  "blurb": "Kentucky River North Fork Mainstem Upstream of Jackson - Majority of Storm.",
+  "saved_at_utc": "2026-12-01T06:15:23Z",
+  "huc8": "05100201",
+  "time_window_utc": {
+   "start": "2022-07-28T08:00:00Z",
+   "end": "2022-07-31T08:00:00Z",
+   "step_hours": 1,
+   "timesteps": 73
+  },
+  "scenario_id_range": [
+   "ky-mainstem-2022storm-2022-07-28_T0800Z",
+   "ky-mainstem-2022storm-2022-07-31_T0800Z"
+  ],
+  "start_reach": "454154",
+  "navigation": {
+   "mode": "UM",
+   "distance_km": 200
+  },
+  "reach_count": 90,
+  "peak_streamflow": {
+   "start_reach": {
+    "reach_id": "454154",
+    "peak_m3s": 1155.48,
+    "valid_time_utc": "2022-07-30T00:00:00Z",
+    "scenario_id": "ky-mainstem-2022storm-2022-07-30_T0000Z"
+   },
+   "network_max": {
+    "reach_id": "454154",
+    "peak_m3s": 1155.48,
+    "valid_time_utc": "2022-07-30T00:00:00Z",
+    "scenario_id": "ky-mainstem-2022storm-2022-07-30_T0000Z"
+   }
+  },
+  "streamflow_units": "m3 s-1",
+  "sources": {
+   "streamflow": {
+    "dataset": "NOAA NWM v3.0 Retrospective, CHRTOUT streamflow",
+    "url": "s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/chrtout.zarr"
+   },
+   "reach_ids": {
+    "service": "USGS NLDI flowlines (NHDPlusV2 COMID = NWM v3 feature_id)",
+    "url": "https://api.water.usgs.gov/nldi/linked-data/comid/454154/navigation/UM/flowlines?distance=200"
+   },
+   "other": []
+  }
+ },
+ {
+  "slug": "ky-100k-tributaries-2022storm",
+  "name": "Kentucky River North Fork Tributaries Upstream of Jackson - Majority of Storm",
+  "blurb": "Kentucky River North Fork Tributaries Upstream of Jackson - Majority of Storm.",
+  "saved_at_utc": "2026-12-02T04:03:10Z",
+  "huc8": "05100201",
+  "time_window_utc": {
+   "start": "2022-07-26T08:00:00Z",
+   "end": "2022-07-30T23:00:00Z",
+   "step_hours": 1,
+   "timesteps": 112
+  },
+  "scenario_id_range": [
+   "ky-100k-tributaries-2022storm-2022-07-26_T0800Z",
+   "ky-100k-tributaries-2022storm-2022-07-30_T2300Z"
+  ],
+  "start_reach": "454154",
+  "navigation": {
+   "mode": "UT",
+   "distance_km": 100
+  },
+  "reach_count": 829,
+  "peak_streamflow": {
+   "start_reach": {
+    "reach_id": "454154",
+    "peak_m3s": 1155.48,
+    "valid_time_utc": "2022-07-30T00:00:00Z",
+    "scenario_id": "ky-100k-tributaries-2022storm-2022-07-30_T0000Z"
+   },
+   "network_max": {
+    "reach_id": "454154",
+    "peak_m3s": 1155.48,
+    "valid_time_utc": "2022-07-30T00:00:00Z",
+    "scenario_id": "ky-100k-tributaries-2022storm-2022-07-30_T0000Z"
+   }
+  },
+  "streamflow_units": "m3 s-1",
+  "sources": {
+   "streamflow": {
+    "dataset": "NOAA NWM v3.0 Retrospective, CHRTOUT streamflow",
+    "url": "s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/chrtout.zarr"
+   },
+   "reach_ids": {
+    "service": "USGS NLDI flowlines (NHDPlusV2 COMID = NWM v3 feature_id)",
+    "url": "https://api.water.usgs.gov/nldi/linked-data/comid/454154/navigation/UT/flowlines?distance=100"
+   },
+   "other": []
+  }
+ }
+]

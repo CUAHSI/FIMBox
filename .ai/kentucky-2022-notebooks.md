@@ -53,6 +53,10 @@ Local reference data for testing:
 - If the repo layout changes, update `docs/README.md`, `docs/scenarios/README.md` and this file.
 - HydroShare login and uploads are done by the user; do not handle their credentials.
 
+## Next up
+
+- After the user tests `upstream_reaches_query`, revise `hand_fim_flood_gif`; merging it with the tributaries notebook is pending the user's go-ahead.
+
 ## Open questions for the user
 
 - Should notebooks download inputs from HydroShare automatically, or assume the user has them locally?

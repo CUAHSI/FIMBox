@@ -9,7 +9,7 @@ Streamflow scenarios used for the Kentucky River July 2022 flood demonstration. 
 
 ## How these are created
 
-Both files are written by [`notebooks/kentucky_2022/upstream_reaches_query.ipynb`](../../notebooks/kentucky_2022/upstream_reaches_query.ipynb) in its final "save scenario" cell. The notebook:
+Both files are written by [`notebooks/kentucky_2022/build_nwm_streamflow_scenarios.ipynb`](../../notebooks/kentucky_2022/build_nwm_streamflow_scenarios.ipynb) in its final "save scenario" cell. The notebook:
 
 1. Finds upstream NWM reaches from a start reach with the USGS NLDI service.
 2. Reads NWM v3.0 retrospective streamflow for those reaches and the chosen time window.

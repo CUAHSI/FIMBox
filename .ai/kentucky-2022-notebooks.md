@@ -25,7 +25,7 @@ Local reference data for testing:
 
 | Notebook | Purpose | Known issues |
 |---|---|---|
-| `upstream_reaches_query` | Find upstream NWM reaches with USGS NLDI, read NWM v3.0 retrospective streamflow, build and save scenarios, write the catalog | **Revised.** Finds the repo root, writes scratch files and slug folders to gitignored `data/output/kentucky_2022/`, and writes the catalog to `docs/scenarios/`. Slug, window and distance are still edited in cells. Dependencies are a `pip install` line in the Setup cell (environment decision still open). Tested by running all code cells against live NLDI/NWM with a throwaway slug. |
+| `build_nwm_streamflow_scenarios` (renamed from `upstream_reaches_query`) | Find upstream or downstream NWM reaches with USGS NLDI, read NWM v3.0 retrospective streamflow, build and save scenarios, write the catalog | **Revised.** Finds the repo root, writes scratch files and slug folders to gitignored `data/output/kentucky_2022/`, and writes the catalog to `docs/scenarios/`. Slug, window and distance are still edited in cells. Dependencies are a `pip install` line in the Setup cell (environment decision still open). Tested by running all code cells against live NLDI/NWM with a throwaway slug. |
 | `hand_fim_flood_gif` and `hand_fim_flood_gif_ky_100k_tributaries` | Mosaic the HAND-FIM outputs per timestep and make a flood GIF | Near-identical; differ only in job folder, title and GIF name. Hard-coded job folder paths. Candidates to merge into one parameterized notebook. |
 | `fimbox_usgs_gage_scenarios` | Build scenarios from a USGS gage record | Relative output folder named by gage and reach. |
 | `fimbox_huc8_one_hour_fresh` | Build a one-hour scenario for a whole HUC8 | Relative output folder. Written alongside a Streamlit prototype that is not in this repo. |
@@ -37,7 +37,7 @@ Local reference data for testing:
 1. No hard-coded local paths. One configuration cell (or arguments) for the data location, ideally with an option to read from HydroShare.
 2. A short intro cell in each notebook: purpose, inputs, outputs, run order, runtime.
 3. Merge the two GIF notebooks into one that takes the scenario slug and job folder as parameters.
-4. Make `upstream_reaches_query` write the catalog to `docs/scenarios/` and keep `docs/scenarios/README.md` accurate.
+4. Make `build_nwm_streamflow_scenarios` write the catalog to `docs/scenarios/` and keep `docs/scenarios/README.md` accurate.
 5. Remove dead code and unused imports.
 6. Add an environment file listing what the notebooks need. The repo uses Pixi (`pixi.toml`, Python 3.14); decide whether notebook dependencies go in a Pixi feature or a separate file.
 7. Parameterize `tools/hyetograph_flood_gif.py` (CLI arguments for the precip file, run folder and output) and test it.
@@ -55,7 +55,7 @@ Local reference data for testing:
 
 ## Next up
 
-- After the user tests `upstream_reaches_query`, revise `hand_fim_flood_gif`; merging it with the tributaries notebook is pending the user's go-ahead.
+- After the user tests `build_nwm_streamflow_scenarios`, revise `hand_fim_flood_gif`; merging it with the tributaries notebook is pending the user's go-ahead.
 
 ## Open questions for the user
 
